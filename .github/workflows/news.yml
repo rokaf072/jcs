@@ -6,15 +6,20 @@ on:
   workflow_dispatch:                     # Actions 화면에서 [Run workflow]로 바로 실행
 permissions:
   contents: write
+concurrency:                             # 두 번이 겹쳐 돌지 않고 줄 서서 하나씩 실행
+  group: news-build
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: 20
-      - run: node news-build.mjs
+          node-version: 22
+      - name: 신문
+        run: node news-build.mjs || echo "::warning::신문 수집이 이번엔 실패 - 이전 파일을 그대로 둠"
       - name: 날씨 (기상청·에어코리아)
         run: node weather-build.mjs || true
         env:
@@ -23,8 +28,17 @@ jobs:
         run: |
           git config user.name "news-bot"
           git config user.email "news-bot@users.noreply.github.com"
-          git add news.json weather.json 2>/dev/null || git add news.json
-          if git diff --cached --quiet; then exit 0; fi
-          git commit -m "신문 요약·날씨 갱신"
-          for i in 1 2 3; do git pull --rebase -q && git push -q && exit 0; sleep 5; done
-          exit 1
+          # 이번에 만든 결과를 따로 보관 → 최신 main 위에 얹어서 올림 (다른 실행과 겹쳐도 충돌 안 남)
+          mkdir -p /tmp/out
+          for f in news.json weather.json; do [ -f "$f" ] && cp "$f" /tmp/out/; done
+          for i in 1 2 3 4 5; do
+            git fetch -q origin main
+            git reset -q --hard origin/main
+            for f in news.json weather.json; do [ -f "/tmp/out/$f" ] && cp "/tmp/out/$f" .; done
+            git add news.json weather.json 2>/dev/null || git add news.json
+            if git diff --cached --quiet; then echo "변경 없음"; exit 0; fi
+            git commit -q -m "신문 요약·날씨 갱신"
+            if git push -q origin HEAD:main; then echo "올림 (시도 $i)"; exit 0; fi
+            sleep $((i * 4))
+          done
+          echo "::warning::5번 시도했지만 올리지 못함 - 다음 실행에서 다시 올림"
